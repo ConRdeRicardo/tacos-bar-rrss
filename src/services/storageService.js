@@ -64,51 +64,44 @@ function getDriveClient() {
   }
 }
 
+const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.wav', '.aac', '.ogg'];
+
 /**
- * Lista los archivos de audio disponibles en la carpeta de Google Drive configurada
- * en GOOGLE_DRIVE_AUDIO_FOLDER_ID.
+ * Lista los archivos de audio disponibles en el bucket de Supabase Storage (`story-audio`).
+ * Acepta cualquier nombre de archivo con extensión .mp3, .m4a, .wav, .aac o .ogg.
  */
-export async function listAudioFilesFromDrive() {
-  const drive = getDriveClient();
-  const audioFolderId = config.googleDrive.audioFolderId;
+export async function listAudioFilesFromSupabase() {
+  const audioBucket = config.supabase.audioBucketName;
 
-  if (!drive) {
-    throw new Error('Faltan las credenciales de Google Drive en el servidor (configura GOOGLE_CREDENTIALS_JSON o monta credentials.json).');
-  }
-  if (!audioFolderId) {
-    throw new Error('Falta configurar la variable de entorno GOOGLE_DRIVE_AUDIO_FOLDER_ID.');
+  const { data, error } = await supabase.storage
+    .from(audioBucket)
+    .list('', { limit: 200, sortBy: { column: 'name', order: 'asc' } });
+
+  if (error) {
+    console.error(`[ERROR] No se pudieron listar audios en Supabase (${audioBucket}): ${error.message}`);
+    throw new Error(`Error accediendo al bucket ${audioBucket} en Supabase: ${error.message}`);
   }
 
-  try {
-    const response = await drive.files.list({
-      q: `'${audioFolderId}' in parents and trashed = false and (mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.wav' or name contains '.aac' or name contains '.ogg')`,
-      fields: 'files(id, name, mimeType)',
-      pageSize: 100,
-      supportsAllDrives: true,
-      includeItemsFromAllDrives: true
-    });
-
-    return response.data?.files || [];
-  } catch (error) {
-    console.error(`[ERROR] No se pudieron listar audios en Google Drive: ${error.message}`);
-    throw new Error(`Error accediendo a Google Drive: ${error.message}`);
-  }
+  return (data || []).filter((item) => {
+    if (!item?.name || item.name.startsWith('.')) return false;
+    const lower = item.name.toLowerCase();
+    return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+  });
 }
 
 /**
- * Selecciona una canción aleatoria de la carpeta de Google Drive y la descarga en memoria.
- * Si se pasa excludeFileId y hay más de 1 canción, evita repetir la misma.
- * Si throwOnError es true, propaga el error exacto (útil para el botón "Cambiar canción").
+ * Selecciona una canción aleatoria del bucket `story-audio` en Supabase Storage y la descarga en memoria.
+ * Si se pasa excludeFileId (nombre del archivo anterior) y hay más de 1 canción, evita repetirla.
  */
-export async function getRandomAudioFromDrive(excludeFileId = null, throwOnError = false) {
+export async function getRandomAudioFromSupabase(excludeFileId = null, throwOnError = false) {
+  const audioBucket = config.supabase.audioBucketName;
   let files = [];
+
   try {
-    files = await listAudioFilesFromDrive();
+    files = await listAudioFilesFromSupabase();
   } catch (error) {
-    if (throwOnError) {
-      throw error;
-    }
-    console.warn(`[WARN] Fallback sin música por error de Drive: ${error.message}`);
+    if (throwOnError) throw error;
+    console.warn(`[WARN] Fallback sin música por error en Supabase Storage: ${error.message}`);
     return null;
   }
 
@@ -116,28 +109,39 @@ export async function getRandomAudioFromDrive(excludeFileId = null, throwOnError
     return null;
   }
 
-  const drive = getDriveClient();
   let candidates = files;
   if (excludeFileId && files.length > 1) {
-    candidates = files.filter((f) => f.id !== excludeFileId);
+    candidates = files.filter((f) => f.name !== excludeFileId);
   }
 
   const chosen = candidates[Math.floor(Math.random() * candidates.length)];
 
-  const downloadRes = await drive.files.get(
-    { fileId: chosen.id, alt: 'media', supportsAllDrives: true },
-    { responseType: 'arraybuffer' }
-  );
+  const { data, error } = await supabase.storage
+    .from(audioBucket)
+    .download(chosen.name);
 
+  if (error) {
+    if (throwOnError) {
+      throw new Error(`Error descargando canción ${chosen.name}: ${error.message}`);
+    }
+    console.warn(`[WARN] No se pudo descargar ${chosen.name}: ${error.message}`);
+    return null;
+  }
+
+  const arrayBuffer = await data.arrayBuffer();
   const ext = path.extname(chosen.name) || '.mp3';
 
   return {
-    id: chosen.id,
+    id: chosen.name,
     name: chosen.name,
     ext,
-    buffer: Buffer.from(downloadRes.data)
+    buffer: Buffer.from(arrayBuffer)
   };
 }
+
+// Alias de compatibilidad hacia la nueva fuente en Supabase Storage
+export const listAudioFilesFromDrive = listAudioFilesFromSupabase;
+export const getRandomAudioFromDrive = getRandomAudioFromSupabase;
 
 /**
  * Descarga un archivo desde Supabase Storage como Buffer.
@@ -431,6 +435,8 @@ export async function getStoriesForPurge(hoursOld = 48) {
 
 export default {
   supabase,
+  listAudioFilesFromSupabase,
+  getRandomAudioFromSupabase,
   listAudioFilesFromDrive,
   getRandomAudioFromDrive,
   downloadFromSupabaseStorage,

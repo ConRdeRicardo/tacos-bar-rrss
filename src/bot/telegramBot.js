@@ -91,7 +91,7 @@ Envía una <b>foto o video corto</b> para procesarlo y publicarlo en Instagram, 
 
 1️⃣ <b>Envío:</b> Manda la foto o video (o como archivo/documento).
 2️⃣ <b>Plantilla PNG:</b> Se adaptará a <b>1080x1920 (9:16)</b> con la plantilla oficial.
-3️⃣ <b>Música aleatoria:</b> Se selecciona una canción al azar desde tu carpeta de Google Drive.
+3️⃣ <b>Música aleatoria:</b> Se selecciona una canción al azar desde tu bucket <code>story-audio</code> en Supabase.
 4️⃣ <b>Control:</b> Escucha la previsualización, cambia de canción, quita el audio, publica o programa.
 
 🆔 <b>Tu ID de Telegram:</b> <code>${ctx.from.id}</code>
@@ -141,8 +141,8 @@ async function handleMediaMessage(ctx, fileId, isVideoInput = false) {
       statusMessage.message_id,
       null,
       isVideo
-        ? '⏳ <i>Buscando canción aleatoria en Google Drive...</i>'
-        : '⏳ <i>Respaldando foto en Google Drive y buscando canción aleatoria...</i>',
+        ? '⏳ <i>Buscando canción aleatoria en Supabase...</i>'
+        : '⏳ <i>Subiendo foto y buscando canción aleatoria...</i>',
       { parse_mode: 'HTML' }
     );
 
@@ -157,7 +157,7 @@ async function handleMediaMessage(ctx, fileId, isVideoInput = false) {
       isVideo
         ? Promise.resolve({ driveFileId: null, driveWebLink: null })
         : storageService.uploadToGoogleDrive(baseProcessedBuffer, `story_${timestamp}.jpg`, 'image/jpeg'),
-      storageService.getRandomAudioFromDrive()
+      storageService.getRandomAudioFromSupabase()
     ]);
 
     let activeFilePath = baseUpload.filePath;
@@ -315,7 +315,7 @@ bot.on('document', async (ctx) => {
 // Acción: Cambiar canción aleatoria (o poner canción si estaba sin audio)
 bot.action(/^swap:(.+)$/, async (ctx) => {
   const storyId = ctx.match[1];
-  await ctx.answerCbQuery('Buscando otra canción en Google Drive...');
+  await ctx.answerCbQuery('Buscando otra canción...');
 
   try {
     const story = await storageService.getStoryById(storyId);
@@ -326,9 +326,9 @@ bot.action(/^swap:(.+)$/, async (ctx) => {
       parse_mode: 'HTML'
     });
 
-    const newAudio = await storageService.getRandomAudioFromDrive(story.audio_drive_id, true);
+    const newAudio = await storageService.getRandomAudioFromSupabase(story.audio_drive_id, true);
     if (!newAudio) {
-      throw new Error('No se encontraron canciones en la carpeta de Google Drive (GOOGLE_DRIVE_AUDIO_FOLDER_ID).');
+      throw new Error('No se encontraron canciones (.mp3) en el bucket story-audio de Supabase.');
     }
 
     const baseBuffer = await storageService.downloadFromSupabaseStorage(story.source_file_path);

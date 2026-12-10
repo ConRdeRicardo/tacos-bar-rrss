@@ -52,7 +52,8 @@ export const config = Object.freeze({
   supabase: {
     url: normalizeSupabaseUrl(process.env.SUPABASE_URL),
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
-    bucketName: process.env.SUPABASE_BUCKET_NAME || 'social-media'
+    bucketName: process.env.SUPABASE_BUCKET_NAME || 'social-media',
+    audioBucketName: process.env.SUPABASE_AUDIO_BUCKET_NAME || 'story-audio'
   },
   meta: {
     instagramAccountId: process.env.INSTAGRAM_ACCOUNT_ID || '',
