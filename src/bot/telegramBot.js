@@ -326,7 +326,7 @@ bot.action(/^swap:(.+)$/, async (ctx) => {
       parse_mode: 'HTML'
     });
 
-    const newAudio = await storageService.getRandomAudioFromDrive(story.audio_drive_id);
+    const newAudio = await storageService.getRandomAudioFromDrive(story.audio_drive_id, true);
     if (!newAudio) {
       throw new Error('No se encontraron canciones en la carpeta de Google Drive (GOOGLE_DRIVE_AUDIO_FOLDER_ID).');
     }

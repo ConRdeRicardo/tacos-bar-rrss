@@ -59,13 +59,18 @@ export async function publishWhatsAppStatus(mediaUrl, caption = '') {
     }
 
     const errData = error.response?.data;
-    const errorMsg = errData
+    const rawErrorMsg = errData
       ? typeof errData === 'string'
         ? errData.slice(0, 150)
         : JSON.stringify(errData).slice(0, 150)
       : error.message;
 
-    console.error(`[WHATSAPP ERROR] Fallo al publicar estado en WhatsApp: ${errorMsg}`);
+    const isConnectionClosed = String(rawErrorMsg).toLowerCase().includes('connection closed');
+    const errorMsg = isConnectionClosed
+      ? 'Sesión de WhatsApp desconectada en Evolution API (reconecta la instancia o escanea el QR).'
+      : rawErrorMsg;
+
+    console.error(`[WHATSAPP ERROR] Fallo al publicar estado en WhatsApp: ${rawErrorMsg}`);
     return { ok: false, error: errorMsg };
   }
 }

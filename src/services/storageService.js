@@ -29,16 +29,32 @@ let driveClient = null;
 function getDriveClient() {
   if (driveClient) return driveClient;
 
-  if (!fs.existsSync(config.googleDrive.credentialsPath)) {
-    console.warn(`[WARN] Archivo de credenciales de Google Drive no encontrado en: ${config.googleDrive.credentialsPath}. Los respaldos en Drive estarán pausados.`);
+  const rawJson = (config.googleDrive.credentialsJson || '').trim();
+  const hasKeyFile = fs.existsSync(config.googleDrive.credentialsPath);
+
+  if (!rawJson && !hasKeyFile) {
+    console.warn(`[WARN] No se encontraron credenciales de Google Drive (ni GOOGLE_CREDENTIALS_JSON ni archivo en ${config.googleDrive.credentialsPath}).`);
     return null;
   }
 
   try {
-    const auth = new google.auth.GoogleAuth({
-      keyFile: config.googleDrive.credentialsPath,
-      scopes: ['https://www.googleapis.com/auth/drive']
-    });
+    let auth;
+    if (rawJson) {
+      // Soporta JSON plano o codificado en Base64 en la variable GOOGLE_CREDENTIALS_JSON
+      const jsonText = rawJson.startsWith('{')
+        ? rawJson
+        : Buffer.from(rawJson, 'base64').toString('utf-8');
+      const credentials = JSON.parse(jsonText);
+      auth = new google.auth.GoogleAuth({
+        credentials,
+        scopes: ['https://www.googleapis.com/auth/drive']
+      });
+    } else {
+      auth = new google.auth.GoogleAuth({
+        keyFile: config.googleDrive.credentialsPath,
+        scopes: ['https://www.googleapis.com/auth/drive']
+      });
+    }
 
     driveClient = google.drive({ version: 'v3', auth });
     return driveClient;
@@ -56,8 +72,11 @@ export async function listAudioFilesFromDrive() {
   const drive = getDriveClient();
   const audioFolderId = config.googleDrive.audioFolderId;
 
-  if (!drive || !audioFolderId) {
-    return [];
+  if (!drive) {
+    throw new Error('Faltan las credenciales de Google Drive en el servidor (configura GOOGLE_CREDENTIALS_JSON o monta credentials.json).');
+  }
+  if (!audioFolderId) {
+    throw new Error('Falta configurar la variable de entorno GOOGLE_DRIVE_AUDIO_FOLDER_ID.');
   }
 
   try {
@@ -79,19 +98,14 @@ export async function listAudioFilesFromDrive() {
 /**
  * Selecciona una canción aleatoria de la carpeta de Google Drive y la descarga en memoria.
  * Si se pasa excludeFileId y hay más de 1 canción, evita repetir la misma.
+ * Si throwOnError es true, propaga el error exacto (útil para el botón "Cambiar canción").
  */
-export async function getRandomAudioFromDrive(excludeFileId = null) {
-  const drive = getDriveClient();
-  if (!drive || !config.googleDrive.audioFolderId) {
-    return null;
-  }
-
+export async function getRandomAudioFromDrive(excludeFileId = null, throwOnError = false) {
   let files = [];
   try {
     files = await listAudioFilesFromDrive();
   } catch (error) {
-    // Si se invoca desde "Cambiar canción" (excludeFileId definido o reintento explícito), propagar el error real
-    if (excludeFileId !== undefined && excludeFileId !== null) {
+    if (throwOnError) {
       throw error;
     }
     console.warn(`[WARN] Fallback sin música por error de Drive: ${error.message}`);
@@ -102,6 +116,7 @@ export async function getRandomAudioFromDrive(excludeFileId = null) {
     return null;
   }
 
+  const drive = getDriveClient();
   let candidates = files;
   if (excludeFileId && files.length > 1) {
     candidates = files.filter((f) => f.id !== excludeFileId);

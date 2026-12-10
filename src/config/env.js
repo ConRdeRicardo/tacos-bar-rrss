@@ -64,7 +64,8 @@ export const config = Object.freeze({
   googleDrive: {
     folderId: process.env.GOOGLE_DRIVE_FOLDER_ID || '',
     audioFolderId: process.env.GOOGLE_DRIVE_AUDIO_FOLDER_ID || '',
-    credentialsPath: path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS || './credentials.json')
+    credentialsPath: path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS || './credentials.json'),
+    credentialsJson: process.env.GOOGLE_CREDENTIALS_JSON || ''
   },
   system: {
     timezone: process.env.TIMEZONE || 'America/Bogota',
