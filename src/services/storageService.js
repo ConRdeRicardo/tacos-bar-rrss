@@ -64,13 +64,15 @@ export async function listAudioFilesFromDrive() {
     const response = await drive.files.list({
       q: `'${audioFolderId}' in parents and trashed = false and (mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.wav' or name contains '.aac' or name contains '.ogg')`,
       fields: 'files(id, name, mimeType)',
-      pageSize: 100
+      pageSize: 100,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true
     });
 
     return response.data?.files || [];
   } catch (error) {
     console.error(`[ERROR] No se pudieron listar audios en Google Drive: ${error.message}`);
-    return [];
+    throw new Error(`Error accediendo a Google Drive: ${error.message}`);
   }
 }
 
@@ -84,7 +86,18 @@ export async function getRandomAudioFromDrive(excludeFileId = null) {
     return null;
   }
 
-  const files = await listAudioFilesFromDrive();
+  let files = [];
+  try {
+    files = await listAudioFilesFromDrive();
+  } catch (error) {
+    // Si se invoca desde "Cambiar canción" (excludeFileId definido o reintento explícito), propagar el error real
+    if (excludeFileId !== undefined && excludeFileId !== null) {
+      throw error;
+    }
+    console.warn(`[WARN] Fallback sin música por error de Drive: ${error.message}`);
+    return null;
+  }
+
   if (files.length === 0) {
     return null;
   }
@@ -97,7 +110,7 @@ export async function getRandomAudioFromDrive(excludeFileId = null) {
   const chosen = candidates[Math.floor(Math.random() * candidates.length)];
 
   const downloadRes = await drive.files.get(
-    { fileId: chosen.id, alt: 'media' },
+    { fileId: chosen.id, alt: 'media', supportsAllDrives: true },
     { responseType: 'arraybuffer' }
   );
 
