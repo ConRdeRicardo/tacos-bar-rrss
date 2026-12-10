@@ -12,12 +12,13 @@ VALUES (
     'social-media',
     'social-media',
     true,
-    20971520, -- 20MB límite
-    ARRAY['image/jpeg', 'image/png', 'image/webp']
+    52428800, -- 50MB límite
+    ARRAY['image/jpeg', 'image/png', 'image/webp', 'video/mp4']
 )
 ON CONFLICT (id) DO UPDATE SET
     public = true,
-    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp'];
+    file_size_limit = 52428800,
+    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp', 'video/mp4'];
 
 -- 3. Políticas de acceso para Supabase Storage (lectura pública)
 CREATE POLICY "Public Access for Story Images"
@@ -79,3 +80,11 @@ EXECUTE FUNCTION public.handle_updated_at();
 
 -- Comentarios explicativos
 COMMENT ON TABLE public.scheduled_stories IS 'Registro de historias procesadas, estado de publicación en Instagram y control de purga temporal de 48h.';
+
+-- Migración idempotente para bases de datos existentes
+ALTER TABLE public.scheduled_stories
+    ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'image',
+    ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'image',
+    ADD COLUMN IF NOT EXISTS source_file_path TEXT,
+    ADD COLUMN IF NOT EXISTS audio_name TEXT,
+    ADD COLUMN IF NOT EXISTS audio_drive_id TEXT;

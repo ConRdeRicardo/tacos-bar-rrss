@@ -88,9 +88,11 @@ export async function processDueScheduledStories() {
 
         console.log(`[SCHEDULER] Publicando historia ${story.id} en Instagram...`);
 
-        // Publicar en Instagram Stories a través de Meta Graph API
-        const { containerId, mediaId } = await metaService.publishStoryToAll(story.image_url);
-        
+        // Publicar en Instagram, Facebook y WhatsApp en paralelo
+        const results = await metaService.publishStoryToAll(story.image_url);
+        const containerId = results.instagram?.containerId || null;
+        const mediaId = results.instagram?.mediaId || results.facebook?.id || results.whatsapp?.id || 'OK';
+
         // Actualizar registro como publicado
         await storageService.updateScheduledStoryRecord(story.id, {
           status: 'published',
@@ -156,8 +158,11 @@ export async function purgeOldStoriesFromStorage() {
     let purgedCount = 0;
     for (const story of storiesToPurge) {
       try {
-        // 1. Eliminar archivo binario de Supabase Storage
-        const fileRemoved = await storageService.deleteSupabaseFile(story.file_path);
+        // 1. Eliminar archivos binarios de Supabase Storage (activo + base sin audio si difiere)
+        await storageService.deleteSupabaseFile(story.file_path);
+        if (story.source_file_path && story.source_file_path !== story.file_path) {
+          await storageService.deleteSupabaseFile(story.source_file_path);
+        }
 
         // 2. Actualizar registro en base de datos
         await storageService.updateScheduledStoryRecord(story.id, {

@@ -131,12 +131,138 @@ export async function processStoryVideo(inputVideoBuffer) {
   }
 }
 
+/**
+ * Combina una imagen procesada (1080x1920 JPEG) con un clip de audio para generar
+ * un video MP4 compatible con Instagram, Facebook y WhatsApp Stories.
+ */
+export async function createVideoFromImageAndAudio(imageBuffer, audioBuffer, audioExt = '.mp3') {
+  const tempId = `img_audio_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const safeExt = audioExt.startsWith('.') ? audioExt : `.${audioExt}`;
+  const tempImagePath = path.join(os.tmpdir(), `${tempId}.jpg`);
+  const tempAudioPath = path.join(os.tmpdir(), `${tempId}${safeExt}`);
+  const tempOutputPath = path.join(os.tmpdir(), `${tempId}_out.mp4`);
+
+  try {
+    await fs.promises.writeFile(tempImagePath, imageBuffer);
+    await fs.promises.writeFile(tempAudioPath, audioBuffer);
+
+    const ffmpegArgs = [
+      '-y',
+      '-loop', '1',
+      '-framerate', '30',
+      '-i', tempImagePath,
+      '-i', tempAudioPath,
+      '-c:v', 'libx264',
+      '-tune', 'stillimage',
+      '-preset', 'veryfast',
+      '-pix_fmt', 'yuv420p',
+      '-vf', `scale=${TARGET_WIDTH}:${TARGET_HEIGHT}:force_original_aspect_ratio=decrease,pad=${TARGET_WIDTH}:${TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-ar', '48000',
+      '-ac', '2',
+      '-t', '60',
+      '-shortest',
+      '-movflags', '+faststart',
+      tempOutputPath
+    ];
+
+    console.log('[AUDIO] Generando video MP4 desde foto + canción aleatoria...');
+    await execFileAsync('ffmpeg', ffmpegArgs);
+
+    return await fs.promises.readFile(tempOutputPath);
+  } finally {
+    for (const file of [tempImagePath, tempAudioPath, tempOutputPath]) {
+      if (fs.existsSync(file)) {
+        await fs.promises.unlink(file).catch(() => {});
+      }
+    }
+  }
+}
+
+/**
+ * Reemplaza el audio de un video procesado por una canción aleatoria sin recodificar el video (-c:v copy).
+ */
+export async function replaceVideoAudio(videoBuffer, audioBuffer, audioExt = '.mp3') {
+  const tempId = `vid_audio_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const safeExt = audioExt.startsWith('.') ? audioExt : `.${audioExt}`;
+  const tempVideoPath = path.join(os.tmpdir(), `${tempId}_in.mp4`);
+  const tempAudioPath = path.join(os.tmpdir(), `${tempId}${safeExt}`);
+  const tempOutputPath = path.join(os.tmpdir(), `${tempId}_out.mp4`);
+
+  try {
+    await fs.promises.writeFile(tempVideoPath, videoBuffer);
+    await fs.promises.writeFile(tempAudioPath, audioBuffer);
+
+    const ffmpegArgs = [
+      '-y',
+      '-i', tempVideoPath,
+      '-stream_loop', '-1',
+      '-i', tempAudioPath,
+      '-map', '0:v:0',
+      '-map', '1:a:0',
+      '-c:v', 'copy',
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-ar', '48000',
+      '-ac', '2',
+      '-shortest',
+      '-movflags', '+faststart',
+      tempOutputPath
+    ];
+
+    console.log('[AUDIO] Mezclando video corto con canción aleatoria...');
+    await execFileAsync('ffmpeg', ffmpegArgs);
+
+    return await fs.promises.readFile(tempOutputPath);
+  } finally {
+    for (const file of [tempVideoPath, tempAudioPath, tempOutputPath]) {
+      if (fs.existsSync(file)) {
+        await fs.promises.unlink(file).catch(() => {});
+      }
+    }
+  }
+}
+
+/**
+ * Elimina completamente la pista de audio de un video MP4 (para la opción "Sin audio").
+ */
+export async function stripVideoAudio(videoBuffer) {
+  const tempId = `vid_mute_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const tempVideoPath = path.join(os.tmpdir(), `${tempId}_in.mp4`);
+  const tempOutputPath = path.join(os.tmpdir(), `${tempId}_muted.mp4`);
+
+  try {
+    await fs.promises.writeFile(tempVideoPath, videoBuffer);
+
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i', tempVideoPath,
+      '-c:v', 'copy',
+      '-an',
+      '-movflags', '+faststart',
+      tempOutputPath
+    ]);
+
+    return await fs.promises.readFile(tempOutputPath);
+  } finally {
+    for (const file of [tempVideoPath, tempOutputPath]) {
+      if (fs.existsSync(file)) {
+        await fs.promises.unlink(file).catch(() => {});
+      }
+    }
+  }
+}
+
 // Alias de compatibilidad por si telegramBot.js importa otro nombre
 export const processImage = processStoryImage;
 
 export default {
   processStoryImage,
   processStoryVideo,
+  createVideoFromImageAndAudio,
+  replaceVideoAudio,
+  stripVideoAudio,
   processImage,
   isVideoBuffer
 };

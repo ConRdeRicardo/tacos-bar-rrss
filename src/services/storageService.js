@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { google } from 'googleapis';
 import { Readable } from 'stream';
 import fs from 'fs';
+import path from 'path';
 import config from '../config/env.js';
 
 // Polyfill seguro para entornos Node < 22 sin WebSocket nativo habilitado
@@ -36,7 +37,7 @@ function getDriveClient() {
   try {
     const auth = new google.auth.GoogleAuth({
       keyFile: config.googleDrive.credentialsPath,
-      scopes: ['https://www.googleapis.com/auth/drive.file']
+      scopes: ['https://www.googleapis.com/auth/drive']
     });
 
     driveClient = google.drive({ version: 'v3', auth });
@@ -45,6 +46,95 @@ function getDriveClient() {
     console.error(`[ERROR] No se pudo inicializar Google Drive client: ${error.message}`);
     return null;
   }
+}
+
+/**
+ * Lista los archivos de audio disponibles en la carpeta de Google Drive configurada
+ * en GOOGLE_DRIVE_AUDIO_FOLDER_ID.
+ */
+export async function listAudioFilesFromDrive() {
+  const drive = getDriveClient();
+  const audioFolderId = config.googleDrive.audioFolderId;
+
+  if (!drive || !audioFolderId) {
+    return [];
+  }
+
+  try {
+    const response = await drive.files.list({
+      q: `'${audioFolderId}' in parents and trashed = false and (mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.wav' or name contains '.aac' or name contains '.ogg')`,
+      fields: 'files(id, name, mimeType)',
+      pageSize: 100
+    });
+
+    return response.data?.files || [];
+  } catch (error) {
+    console.error(`[ERROR] No se pudieron listar audios en Google Drive: ${error.message}`);
+    return [];
+  }
+}
+
+/**
+ * Selecciona una canción aleatoria de la carpeta de Google Drive y la descarga en memoria.
+ * Si se pasa excludeFileId y hay más de 1 canción, evita repetir la misma.
+ */
+export async function getRandomAudioFromDrive(excludeFileId = null) {
+  const drive = getDriveClient();
+  if (!drive || !config.googleDrive.audioFolderId) {
+    return null;
+  }
+
+  const files = await listAudioFilesFromDrive();
+  if (files.length === 0) {
+    return null;
+  }
+
+  let candidates = files;
+  if (excludeFileId && files.length > 1) {
+    candidates = files.filter((f) => f.id !== excludeFileId);
+  }
+
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+
+  const downloadRes = await drive.files.get(
+    { fileId: chosen.id, alt: 'media' },
+    { responseType: 'arraybuffer' }
+  );
+
+  const ext = path.extname(chosen.name) || '.mp3';
+
+  return {
+    id: chosen.id,
+    name: chosen.name,
+    ext,
+    buffer: Buffer.from(downloadRes.data)
+  };
+}
+
+/**
+ * Descarga un archivo desde Supabase Storage como Buffer.
+ */
+export async function downloadFromSupabaseStorage(filePath) {
+  const { data, error } = await supabase.storage
+    .from(config.supabase.bucketName)
+    .download(filePath);
+
+  if (error) {
+    throw new Error(`Error descargando ${filePath} desde Supabase Storage: ${error.message}`);
+  }
+
+  const arrayBuffer = await data.arrayBuffer();
+  return Buffer.from(arrayBuffer);
+}
+
+/**
+ * Obtiene la URL pública de un archivo existente en Supabase Storage.
+ */
+export function getSupabasePublicUrl(filePath) {
+  const { data } = supabase.storage
+    .from(config.supabase.bucketName)
+    .getPublicUrl(filePath);
+  return data?.publicUrl || '';
 }
 
 /**
@@ -200,8 +290,13 @@ export async function insertScheduledStoryRecord({
   telegramChatId,
   filePath,
   imageUrl,
-  driveFileId,
-  driveWebLink,
+  mediaType = 'image',
+  sourceType = 'image',
+  sourceFilePath = null,
+  audioName = null,
+  audioDriveId = null,
+  driveFileId = null,
+  driveWebLink = null,
   scheduledAt = null,
   status = 'pending_review'
 }) {
@@ -210,6 +305,11 @@ export async function insertScheduledStoryRecord({
     telegram_chat_id: telegramChatId,
     file_path: filePath,
     image_url: imageUrl,
+    media_type: mediaType,
+    source_type: sourceType,
+    source_file_path: sourceFilePath,
+    audio_name: audioName,
+    audio_drive_id: audioDriveId,
     drive_file_id: driveFileId,
     drive_web_link: driveWebLink,
     status,
@@ -290,7 +390,7 @@ export async function getStoriesForPurge(hoursOld = 48) {
 
   const { data, error } = await supabase
     .from('scheduled_stories')
-    .select('id, file_path, image_url, created_at')
+    .select('id, file_path, source_file_path, image_url, created_at')
     .lt('created_at', cutoffTime)
     .eq('storage_cleaned', false);
 
@@ -303,6 +403,10 @@ export async function getStoriesForPurge(hoursOld = 48) {
 
 export default {
   supabase,
+  listAudioFilesFromDrive,
+  getRandomAudioFromDrive,
+  downloadFromSupabaseStorage,
+  getSupabasePublicUrl,
   uploadToSupabaseStorage,
   uploadToGoogleDrive,
   uploadStoryDual,

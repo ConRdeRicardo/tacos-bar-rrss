@@ -17,6 +17,52 @@ function escapeHtml(text) {
     .replace(/>/g, '&gt;');
 }
 
+function buildPreviewKeyboard(storyId, hasAudio) {
+  const audioRow = hasAudio
+    ? [
+        Markup.button.callback('🔀 Cambiar canción', `swap:${storyId}`),
+        Markup.button.callback('🔇 Sin audio', `mute:${storyId}`)
+      ]
+    : [
+        Markup.button.callback('🎵 Poner canción aleatoria', `swap:${storyId}`)
+      ];
+
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('📱 Publicar Ahora (IG + FB + WA)', `pub:${storyId}`)],
+    audioRow,
+    [
+      Markup.button.callback('⏰ 10:00 PM', `sch:22:00:${storyId}`),
+      Markup.button.callback('⏰ 11:30 PM', `sch:23:30:${storyId}`)
+    ],
+    [Markup.button.callback('❌ Descartar', `disc:${storyId}`)]
+  ]);
+}
+
+function buildPreviewCaption({ sourceType, mediaType, publicUrl, audioName, driveWebLink, driveFileId }) {
+  const mediaLabel = sourceType === 'video' ? 'Video Procesado' : 'Foto Procesada';
+  const outputFormat = mediaType === 'video' ? 'MP4' : 'JPG';
+  const audioLabel = audioName ? `🎵 ${escapeHtml(audioName)}` : '🔇 Sin audio';
+  const driveLine =
+    sourceType === 'image'
+      ? `\n📁 <b>Respaldo foto Drive:</b> ${
+          driveWebLink
+            ? `<a href="${driveWebLink}">Ver en Google Drive</a>`
+            : driveFileId
+              ? '✅ Asegurado'
+              : '⚠️ No disponible'
+        }`
+      : '';
+
+  return `
+✨ <b>${mediaLabel} (1080x1920 px → ${outputFormat})</b>
+
+🔊 <b>Audio:</b> ${audioLabel}
+🔗 <b>Enlace directo:</b> <a href="${publicUrl}">Abrir archivo procesado</a>${driveLine}
+
+Selecciona una acción para continuar:
+  `.trim();
+}
+
 // ==============================================================================
 // 1. MIDDLEWARE DE SEGURIDAD (FILTRO DE USUARIOS AUTORIZADOS)
 // ==============================================================================
@@ -41,12 +87,12 @@ bot.command(['start', 'help'], async (ctx) => {
   const welcomeText = `
 🎉 <b>Bot de Automatización de Historias - Discoteca / Tacos Bar</b>
 
-Envía una <b>foto o video</b> para procesarlo y publicarlo en Instagram, Facebook & WhatsApp:
+Envía una <b>foto o video corto</b> para procesarlo y publicarlo en Instagram, Facebook & WhatsApp:
 
 1️⃣ <b>Envío:</b> Manda la foto o video (o como archivo/documento).
-2️⃣ <b>Motor Gráfico:</b> Se adaptará a <b>1080x1920 (9:16)</b> con la plantilla oficial en PNG.
-3️⃣ <b>Almacenamiento:</b> Subida temporal (48h) en Supabase + Respaldo seguro en Google Drive.
-4️⃣ <b>Control:</b> Previsualiza el resultado, obtén el archivo en alta resolución y decide si publicar de inmediato o programar.
+2️⃣ <b>Plantilla PNG:</b> Se adaptará a <b>1080x1920 (9:16)</b> con la plantilla oficial.
+3️⃣ <b>Música aleatoria:</b> Se selecciona una canción al azar desde tu carpeta de Google Drive.
+4️⃣ <b>Control:</b> Escucha la previsualización, cambia de canción, quita el audio, publica o programa.
 
 🆔 <b>Tu ID de Telegram:</b> <code>${ctx.from.id}</code>
   `.trim();
@@ -83,8 +129,10 @@ async function handleMediaMessage(ctx, fileId, isVideoInput = false) {
     const rawBuffer = Buffer.from(downloadResponse.data);
 
     const isVideo = isVideoInput || imageProcessor.isVideoBuffer(rawBuffer);
+    const sourceType = isVideo ? 'video' : 'image';
 
-    const processedBuffer = isVideo
+    // 1. Procesar imagen o video con plantilla PNG
+    const baseProcessedBuffer = isVideo
       ? await imageProcessor.processStoryVideo(rawBuffer)
       : await imageProcessor.processStoryImage(rawBuffer);
 
@@ -92,19 +140,74 @@ async function handleMediaMessage(ctx, fileId, isVideoInput = false) {
       ctx.chat.id,
       statusMessage.message_id,
       null,
-      '⏳ <i>Subiendo a Supabase Storage y respaldando en Google Drive...</i>',
+      isVideo
+        ? '⏳ <i>Buscando canción aleatoria en Google Drive...</i>'
+        : '⏳ <i>Respaldando foto en Google Drive y buscando canción aleatoria...</i>',
       { parse_mode: 'HTML' }
     );
 
-    const storageResult = await storageService.uploadStoryDual(processedBuffer);
+    const timestamp = Date.now();
+    const baseExt = isVideo ? 'mp4' : 'jpg';
+    const baseMime = isVideo ? 'video/mp4' : 'image/jpeg';
+    const baseStoragePath = `stories/base_${timestamp}.${baseExt}`;
+
+    // 2. Subir archivo base a Supabase + respaldar SOLO fotos en Google Drive + obtener canción aleatoria
+    const [baseUpload, driveResult, randomAudio] = await Promise.all([
+      storageService.uploadToSupabaseStorage(baseProcessedBuffer, baseStoragePath, baseMime),
+      isVideo
+        ? Promise.resolve({ driveFileId: null, driveWebLink: null })
+        : storageService.uploadToGoogleDrive(baseProcessedBuffer, `story_${timestamp}.jpg`, 'image/jpeg'),
+      storageService.getRandomAudioFromDrive()
+    ]);
+
+    let activeFilePath = baseUpload.filePath;
+    let activePublicUrl = baseUpload.publicUrl;
+    let mediaType = sourceType;
+    let audioName = null;
+    let audioDriveId = null;
+    let finalBuffer = baseProcessedBuffer;
+
+    // 3. Si hay canciones en la carpeta de Google Drive, mezclar música aleatoria
+    if (randomAudio) {
+      await ctx.telegram.editMessageText(
+        ctx.chat.id,
+        statusMessage.message_id,
+        null,
+        `🎵 <i>Mezclando historia con: <b>${escapeHtml(randomAudio.name)}</b>...</i>`,
+        { parse_mode: 'HTML' }
+      );
+
+      const muxedVideoBuffer = isVideo
+        ? await imageProcessor.replaceVideoAudio(baseProcessedBuffer, randomAudio.buffer, randomAudio.ext)
+        : await imageProcessor.createVideoFromImageAndAudio(baseProcessedBuffer, randomAudio.buffer, randomAudio.ext);
+
+      const finalStoragePath = `stories/story_${timestamp}.mp4`;
+      const finalUpload = await storageService.uploadToSupabaseStorage(
+        muxedVideoBuffer,
+        finalStoragePath,
+        'video/mp4'
+      );
+
+      activeFilePath = finalUpload.filePath;
+      activePublicUrl = finalUpload.publicUrl;
+      mediaType = 'video';
+      audioName = randomAudio.name;
+      audioDriveId = randomAudio.id;
+      finalBuffer = muxedVideoBuffer;
+    }
 
     const storyRecord = await storageService.insertScheduledStoryRecord({
       telegramUserId: ctx.from.id,
       telegramChatId: ctx.chat.id,
-      filePath: storageResult.filePath,
-      imageUrl: storageResult.publicUrl,
-      driveFileId: storageResult.driveFileId,
-      driveWebLink: storageResult.driveWebLink,
+      filePath: activeFilePath,
+      imageUrl: activePublicUrl,
+      mediaType,
+      sourceType,
+      sourceFilePath: baseUpload.filePath,
+      audioName,
+      audioDriveId,
+      driveFileId: driveResult.driveFileId,
+      driveWebLink: driveResult.driveWebLink,
       status: 'pending_review'
     });
 
@@ -112,32 +215,21 @@ async function handleMediaMessage(ctx, fileId, isVideoInput = false) {
       await ctx.telegram.deleteMessage(ctx.chat.id, statusMessage.message_id);
     } catch (_) {}
 
-    const driveLinkText = storageResult.driveWebLink
-      ? `<a href="${storageResult.driveWebLink}">Ver en Google Drive</a>`
-      : '✅ Asegurado';
+    const caption = buildPreviewCaption({
+      sourceType,
+      mediaType,
+      publicUrl: activePublicUrl,
+      audioName,
+      driveWebLink: driveResult.driveWebLink,
+      driveFileId: driveResult.driveFileId
+    });
 
-    const mediaLabel = isVideo ? 'Video Procesado' : 'Imagen Procesada';
-    const extension = isVideo ? 'mp4' : 'jpg';
+    const inlineKeyboard = buildPreviewKeyboard(storyRecord.id, Boolean(audioName));
+    const extension = mediaType === 'video' ? 'mp4' : 'jpg';
 
-    const caption = `
-✨ <b>${mediaLabel} (1080x1920 px)</b>
-
-🔗 <b>Enlace directo:</b> <a href="${storageResult.publicUrl}">Abrir archivo procesado</a>
-📁 <b>Respaldo Drive:</b> ${driveLinkText}
-
-Selecciona una acción para continuar:
-    `.trim();
-
-    const inlineKeyboard = Markup.inlineKeyboard([
-      [Markup.button.callback('📱 Publicar Ahora (IG + FB + WA)', `pub:${storyRecord.id}`)],
-      [Markup.button.callback('⏰ Programar para las 10:00 PM', `sch:22:00:${storyRecord.id}`)],
-      [Markup.button.callback('⏰ Programar para las 11:30 PM', `sch:23:30:${storyRecord.id}`)],
-      [Markup.button.callback('❌ Descartar', `disc:${storyRecord.id}`)]
-    ]);
-
-    if (isVideo) {
+    if (mediaType === 'video') {
       await ctx.replyWithVideo(
-        { source: processedBuffer, filename: `historia_${Date.now()}.mp4` },
+        { source: finalBuffer, filename: `historia_${timestamp}.mp4` },
         {
           caption,
           parse_mode: 'HTML',
@@ -146,7 +238,7 @@ Selecciona una acción para continuar:
       );
     } else {
       await ctx.replyWithPhoto(
-        { source: processedBuffer },
+        { source: finalBuffer },
         {
           caption,
           parse_mode: 'HTML',
@@ -156,9 +248,9 @@ Selecciona una acción para continuar:
     }
 
     await ctx.replyWithDocument(
-      { source: processedBuffer, filename: `historia_${Date.now()}.${extension}` },
+      { source: finalBuffer, filename: `historia_${timestamp}.${extension}` },
       {
-        caption: '📥 <b>Archivo original en alta resolución (1080x1920)</b> listo para guardar en el celular.',
+        caption: '📥 <b>Archivo procesado en alta resolución (1080x1920)</b> listo para guardar en el celular.',
         parse_mode: 'HTML'
       }
     );
@@ -220,6 +312,159 @@ bot.on('document', async (ctx) => {
 // 4. ACCIONES DEL TECLADO INLINE (CALLBACK QUERIES)
 // ==============================================================================
 
+// Acción: Cambiar canción aleatoria (o poner canción si estaba sin audio)
+bot.action(/^swap:(.+)$/, async (ctx) => {
+  const storyId = ctx.match[1];
+  await ctx.answerCbQuery('Buscando otra canción en Google Drive...');
+
+  try {
+    const story = await storageService.getStoryById(storyId);
+    if (!story) throw new Error('No se encontró la historia en la base de datos.');
+    if (!story.source_file_path) throw new Error('Esta historia no tiene archivo base para cambiar de canción.');
+
+    await ctx.editMessageCaption('🔀 <i>Seleccionando otra canción aleatoria y generando nueva previsualización...</i>', {
+      parse_mode: 'HTML'
+    });
+
+    const newAudio = await storageService.getRandomAudioFromDrive(story.audio_drive_id);
+    if (!newAudio) {
+      throw new Error('No se encontraron canciones en la carpeta de Google Drive (GOOGLE_DRIVE_AUDIO_FOLDER_ID).');
+    }
+
+    const baseBuffer = await storageService.downloadFromSupabaseStorage(story.source_file_path);
+    const sourceType = story.source_type || 'image';
+
+    const newVideoBuffer =
+      sourceType === 'video'
+        ? await imageProcessor.replaceVideoAudio(baseBuffer, newAudio.buffer, newAudio.ext)
+        : await imageProcessor.createVideoFromImageAndAudio(baseBuffer, newAudio.buffer, newAudio.ext);
+
+    const timestamp = Date.now();
+    const newStoragePath = `stories/story_${timestamp}.mp4`;
+    const uploadRes = await storageService.uploadToSupabaseStorage(
+      newVideoBuffer,
+      newStoragePath,
+      'video/mp4'
+    );
+
+    if (story.file_path && story.file_path !== story.source_file_path) {
+      await storageService.deleteSupabaseFile(story.file_path);
+    }
+
+    await storageService.updateScheduledStoryRecord(storyId, {
+      file_path: uploadRes.filePath,
+      image_url: uploadRes.publicUrl,
+      media_type: 'video',
+      audio_name: newAudio.name,
+      audio_drive_id: newAudio.id
+    });
+
+    const caption = buildPreviewCaption({
+      sourceType,
+      mediaType: 'video',
+      publicUrl: uploadRes.publicUrl,
+      audioName: newAudio.name,
+      driveWebLink: story.drive_web_link,
+      driveFileId: story.drive_file_id
+    });
+    const inlineKeyboard = buildPreviewKeyboard(storyId, true);
+
+    await ctx.replyWithVideo(
+      { source: newVideoBuffer, filename: `historia_${timestamp}.mp4` },
+      { caption, parse_mode: 'HTML', ...inlineKeyboard }
+    );
+
+    try {
+      await ctx.deleteMessage();
+    } catch (_) {}
+  } catch (error) {
+    console.error(`[ERROR ACCIÓN CAMBIAR CANCIÓN] ${error.message}`);
+    await ctx.editMessageCaption(`⚠️ <b>No se pudo cambiar la canción:</b>\n${escapeHtml(error.message)}`, {
+      parse_mode: 'HTML',
+      ...buildPreviewKeyboard(storyId, true)
+    }).catch(() => {});
+  }
+});
+
+// Acción: Quitar audio (publicar foto estática o video mudo)
+bot.action(/^mute:(.+)$/, async (ctx) => {
+  const storyId = ctx.match[1];
+  await ctx.answerCbQuery('Quitando música...');
+
+  try {
+    const story = await storageService.getStoryById(storyId);
+    if (!story) throw new Error('No se encontró la historia en la base de datos.');
+    if (!story.source_file_path) throw new Error('No se encontró el archivo base sin audio.');
+
+    await ctx.editMessageCaption('🔇 <i>Preparando previsualización sin audio...</i>', {
+      parse_mode: 'HTML'
+    });
+
+    const sourceType = story.source_type || 'image';
+    const baseBuffer = await storageService.downloadFromSupabaseStorage(story.source_file_path);
+
+    let newFilePath = story.source_file_path;
+    let newPublicUrl = storageService.getSupabasePublicUrl(story.source_file_path);
+    let previewBuffer = baseBuffer;
+
+    // Si el archivo original era un video, generar copia sin pista de audio
+    if (sourceType === 'video') {
+      previewBuffer = await imageProcessor.stripVideoAudio(baseBuffer);
+      const mutedPath = `stories/story_muted_${Date.now()}.mp4`;
+      const mutedUpload = await storageService.uploadToSupabaseStorage(
+        previewBuffer,
+        mutedPath,
+        'video/mp4'
+      );
+      newFilePath = mutedUpload.filePath;
+      newPublicUrl = mutedUpload.publicUrl;
+    }
+
+    if (story.file_path && story.file_path !== story.source_file_path && story.file_path !== newFilePath) {
+      await storageService.deleteSupabaseFile(story.file_path);
+    }
+
+    await storageService.updateScheduledStoryRecord(storyId, {
+      file_path: newFilePath,
+      image_url: newPublicUrl,
+      media_type: sourceType,
+      audio_name: null,
+      audio_drive_id: null
+    });
+
+    const caption = buildPreviewCaption({
+      sourceType,
+      mediaType: sourceType,
+      publicUrl: newPublicUrl,
+      audioName: null,
+      driveWebLink: story.drive_web_link,
+      driveFileId: story.drive_file_id
+    });
+    const inlineKeyboard = buildPreviewKeyboard(storyId, false);
+
+    if (sourceType === 'video') {
+      await ctx.replyWithVideo(
+        { source: previewBuffer, filename: `historia_sin_audio_${Date.now()}.mp4` },
+        { caption, parse_mode: 'HTML', ...inlineKeyboard }
+      );
+    } else {
+      await ctx.replyWithPhoto(
+        { source: previewBuffer },
+        { caption, parse_mode: 'HTML', ...inlineKeyboard }
+      );
+    }
+
+    try {
+      await ctx.deleteMessage();
+    } catch (_) {}
+  } catch (error) {
+    console.error(`[ERROR ACCIÓN SIN AUDIO] ${error.message}`);
+    await ctx.editMessageCaption(`⚠️ <b>Error al quitar el audio:</b>\n${escapeHtml(error.message)}`, {
+      parse_mode: 'HTML'
+    }).catch(() => {});
+  }
+});
+
 bot.action(/^pub:(.+)$/, async (ctx) => {
   const storyId = ctx.match[1];
   await ctx.answerCbQuery('Iniciando publicación en IG, FB y WhatsApp...');
@@ -269,6 +514,7 @@ ${anyPublished ? '🎉 <b>¡Resultado de Publicación!</b>' : '⚠️ <b>No se p
 📸 <b>Instagram:</b> ${igLine}
 📘 <b>Facebook:</b> ${fbLine}
 🟢 <b>WhatsApp:</b> ${waLine}
+🔊 <b>Audio:</b> ${story.audio_name ? `🎵 ${escapeHtml(story.audio_name)}` : '🔇 Sin audio'}
 🕒 <b>Hora:</b> ${new Date().toLocaleTimeString('es-CO', { timeZone: config.system.timezone })}
     `.trim();
 
@@ -341,6 +587,9 @@ bot.action(/^disc:(.+)$/, async (ctx) => {
     const story = await storageService.getStoryById(storyId);
     if (story) {
       await storageService.deleteSupabaseFile(story.file_path);
+      if (story.source_file_path && story.source_file_path !== story.file_path) {
+        await storageService.deleteSupabaseFile(story.source_file_path);
+      }
       await storageService.updateScheduledStoryRecord(storyId, {
         status: 'discarded',
         storage_cleaned: true,
